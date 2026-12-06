@@ -359,12 +359,31 @@ void main() {
   float theta = atan(-qv, h);                      // -pi .. pi
   float sA = smoothstep(0.15, 1.0, A);             // 0 in calm water, 1 for a clear wave
 
-  // Turning a width in pixels into a width in phase: along the wave's travel
-  // the phase grows by k = 2*pi/78 for every world unit, so one pixel
-  // (worldPerPx units) is worldPerPx * k of phase. Working in phase, we avoid
-  // the jump at +-pi that makes fwidth() misbehave.
+  // How fast does the phase change as you walk across the water? On open
+  // water, along a travelling wave, it grows by k = 2*pi/78 per world unit
+  // (one whole swing per wavelength). But where two waves run into each other
+  // head-on they make a "standing wave": a whole patch rises and falls
+  // together, so the phase is nearly the same all across the patch. A crest
+  // line there would flash as one big ink blob each time the patch peaks. So
+  // we measure the real rate here, size the line with it, and fade the line
+  // out where the phase hardly changes ("moving" goes to 0).
+  // The maths: theta = atan2(-q, h), so a small change in theta is
+  //   (q * change in h  -  h * change in q) / (h^2 + q^2).
+  // The change in h we have already (slope); the change in q needs the
+  // previous heights on either side too.
   float k = 0.0805;                                // 2 pi / 78
-  float phasePerPx = worldPerPx * k;
+  float psx = texture(uPrev, gridUV(wp + vec2(e, 0.0))).r - texture(uPrev, gridUV(wp - vec2(e, 0.0))).r;
+  float psy = texture(uPrev, gridUV(wp + vec2(0.0, e))).r - texture(uPrev, gridUV(wp - vec2(0.0, e))).r;
+  vec2 dh = slope / (2.0 * e);                                   // height change per world unit
+  vec2 dq = (slope - vec2(psx, psy)) / (2.0 * e * 0.1743);       // q change per world unit
+  float gradTheta = length(qv * dh - h * dq) / max(A * A, 1e-4); // phase change per world unit
+  float kHere = min(gradTheta, 3.0 * k);           // capped: near a calm point it can be huge
+  float moving = smoothstep(0.3 * k, 0.65 * k, gradTheta);   // 0 in a standing patch, 1 for a travelling wave
+
+  // Turning a width in pixels into a width in phase: one pixel is worldPerPx
+  // world units, so it is worldPerPx * kHere of phase. Working in phase, we
+  // avoid the jump at +-pi that makes fwidth() misbehave.
+  float phasePerPx = worldPerPx * kHere;
   // Half the line's width in CSS pixels: a hair at A = 0.15, bolder as A grows.
   float lineW = (0.35 + 1.5 * sA + 0.5 * smoothstep(1.2, 3.0, A))
               * (0.85 + 0.3 * noise(w * 0.05 + 2.0));    // hand-drawn thickness variation
@@ -388,6 +407,7 @@ void main() {
                  vec3(0.122, 0.114, 0.110),     // #1f1d1c
                  smoothstep(1.0, 3.6, A));
   float inkAmt = (line * (0.55 + 0.4 * sA) + lineF * 0.55 + lineT) * (0.82 + 0.3 * noise(w * 0.06 + 3.0));
+  inkAmt *= moving;                                // no flashing blobs in standing patches
 
   // ---- 5c. Foam on the strongest crests --------------------------------------
   // Woodblock prints draw white claws of foam on big waves. We fake it: where
@@ -395,7 +415,7 @@ void main() {
   // thresholded noise picks out little blobs, and in those blobs the ink is
   // replaced by paper colour. First a faint ink fill along the crest so the
   // paper blobs show up against something.
-  float strong = smoothstep(2.2, 3.2, A) * (1.0 - smoothstep(0.35, 0.9, abs(theta)));
+  float strong = smoothstep(2.2, 3.2, A) * (1.0 - smoothstep(0.35, 0.9, abs(theta))) * moving;
   float foamNoise = 0.7 * noise(w * vec2(0.28, 0.28) + uT * 0.1) + 0.3 * noise(w * 0.8 - 4.0);
   float foam = smoothstep(0.52, 0.58, foamNoise) * strong;
   float fill = strong * 0.30 * (1.0 - foam);
@@ -543,19 +563,21 @@ function create2D(canvas) {
     for (let i = 1; i < N; i++) pts.push([px + wob(i + 90), py + ph - ph * i / N]);
     pts.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]));
     ctx.closePath();
-    ctx.fillStyle = 'rgba(127,156,192,0.30)';
-    ctx.fill();
     ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(80,110,160,0.22)'; ctx.stroke();
 
     ctx.save();
-    ctx.clip();
+    ctx.clip();   // from here on, only paint inside the pond's outline
 
-    // Underwater picture, faint.
+    // Underwater picture, faint, then the indigo wash over it, like a glaze
+    // (the same order as the WebGL picture, so the pond reads as blue water
+    // and not as grey sand).
     if (f.under && f.under.width) {
       ctx.globalAlpha = 0.36;
       ctx.drawImage(f.under, px, py, pw, ph);
       ctx.globalAlpha = 1;
     }
+    ctx.fillStyle = 'rgba(110,148,196,0.45)';
+    ctx.fillRect(px - 10, py - 10, pw + 20, ph + 20);
 
     // Waves: one pixel per cell, over the visible part of the grid only.
     const i0 = Math.round((-A.x - g.X0) / g.H), i1 = Math.round((A.x - g.X0) / g.H);

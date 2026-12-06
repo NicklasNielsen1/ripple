@@ -134,6 +134,22 @@
     #corner button { padding: 6px 9px; font-size: 13px; }
     .panel h2 { font-size: 36px; }
   }
+
+  /* ---- A phone held sideways: columns at the sides (see fit() in the script) ----
+     fit() puts the class "sideways" on <body> and sets --col, the column width.
+     Left column: the hint at the top, the tray at the bottom. Right column: the
+     buttons, with the meter below them. */
+  body.sideways #top { top: 6px; left: 6px; right: 6px; }
+  body.sideways #hud { width: var(--col); max-width: none; padding: 5px 8px; overflow: hidden; }
+  body.sideways #hud h1 { font-size: 14px; }
+  body.sideways #hud p { font-size: 11.5px; }
+  body.sideways #corner { flex-direction: column; flex-wrap: nowrap; width: var(--col); gap: 5px; }
+  body.sideways #corner button { width: 100%; padding: 4px 6px; font-size: 12.5px; }
+  body.sideways #tray { left: 6px; bottom: 6px; transform: none; flex-direction: column; flex-wrap: nowrap;
+    width: var(--col); max-width: none; gap: 5px; }
+  body.sideways #tray button { width: 100%; padding: 3px 6px 3px 4px; font-size: 12px; text-align: left; }
+  body.sideways #tray button canvas { width: 26px; height: 26px; flex: none; }
+  body.sideways #toast { bottom: 10px; }
 </style>
 </head>
 <body>
@@ -259,15 +275,45 @@ function resize() {
   fit();
 }
 
+// There are two layouts:
+//  * normal: the hint and buttons along the top, the tray along the bottom;
+//  * "sideways", for short, wide screens (a phone held sideways): there, a top
+//    and bottom bar would squash the pond, so the hint and the tray become a
+//    column on the left and the buttons a column on the right. The pond then
+//    gets the whole height. The CSS for it is under "body.sideways".
+// (1240 x 840 is the pond plus a 20-unit margin all round.)
 function fit() {
-  const small = W < 700 || Hh < 520;
-  const top = small ? 58 : 84, bottom = small ? 56 : 70, side = small ? 6 : 24;
-  const aw = W - 2 * side, ah = Math.max(100, Hh - top - bottom);
-  const scale = Math.max(0.05, Math.min(aw / 1240, ah / 840));
-  view = { scale, ox: W / 2, oy: top + ah / 2 };
+  const sideways = Hh < 520 && W > Hh * 1.45;
+  document.body.classList.toggle('sideways', sideways);
+  let scale, oy;
+  if (sideways) {
+    // First guess a column width, fit the pond between the columns, then give
+    // the columns whatever room the pond leaves over.
+    let col = Math.min(170, Math.max(100, W * 0.17));
+    scale = Math.max(0.05, Math.min((W - 2 * col - 16) / 1240, (Hh - 12) / 840));
+    col = Math.min(220, (W - 1240 * scale) / 2 - 4);
+    document.body.style.setProperty('--col', Math.round(col) + 'px');
+    oy = Hh / 2;
+  } else {
+    const small = W < 700 || Hh < 520;
+    const top = small ? 58 : 84, bottom = small ? 56 : 70, side = small ? 6 : 24;
+    const aw = W - 2 * side, ah = Math.max(100, Hh - top - bottom);
+    scale = Math.max(0.05, Math.min(aw / 1240, ah / 840));
+    oy = top + ah / 2;
+  }
+  view = { scale, ox: W / 2, oy };
   $('turn').hidden = !(W < H_PORTRAIT_LIMIT && Hh > W);
+  fitColumns();
 }
 const H_PORTRAIT_LIMIT = 700;
+
+// In the sideways layout the hint (top left) and the tray (bottom left) share
+// one column, so the hint may only be as tall as the space above the tray.
+function fitColumns() {
+  const sideways = document.body.classList.contains('sideways');
+  const trayH = $('tray').hidden ? 0 : $('tray').offsetHeight;
+  $('hud').style.maxHeight = sideways ? Math.max(40, Hh - 12 - trayH - 8) + 'px' : '';
+}
 
 // Converting between screen (CSS pixels) and world units.
 const toWorld = (sx, sy) => [(sx - view.ox) / view.scale, (sy - view.oy) / view.scale];
@@ -350,6 +396,7 @@ function buildTray() {
   rm.onclick = () => { if (selected) removePiece(selected); };
   tray.append(rm);
   updateTray();
+  fitColumns();   // the tray's height may have changed
 }
 
 function updateTray() {
