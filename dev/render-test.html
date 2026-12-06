@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>render test</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#222}canvas{position:fixed;left:0;top:0;display:block}
+#info{position:fixed;left:6px;top:4px;font:12px monospace;color:#123;background:#fffa;padding:2px 4px}</style></head>
+<body>
+<canvas id="c"></canvas><div id="info"></div>
+<script src="../waves.js"></script>
+<script src="../render.js"></script>
+<script>
+const q = new URLSearchParams(location.search);
+const canvas = document.getElementById('c');
+const R = RippleRender.create(canvas, { nogl: q.has('nogl') });
+const level = { id:'t', sources:[{x:-300,y:-100},{x:-300,y:120,anti:false}],
+  walls:[{x1:100,y1:-250,x2:100,y2:50}],
+  sand:[{shape:'ellipse',x:250,y:150,rx:45,ry:130,speed:0.55}], lotus:[{x:400,y:0}] };
+const st = Ripple.createGame(level, { map: true });
+Ripple.warmUp(st, q.has('fast') ? 2 : 6);
+
+// dummy underwater picture, 720 x 480
+const under = document.createElement('canvas'); under.width = 720; under.height = 480;
+const ug = under.getContext('2d');
+function paintUnder(t) {
+  ug.clearRect(0, 0, 720, 480);
+  ug.fillStyle = 'rgba(205,160,90,0.9)'; ug.beginPath();
+  ug.ellipse((250+600)*0.6, (150+400)*0.6, 45*0.6, 130*0.6, 0, 0, 7); ug.fill();
+  ug.fillStyle = '#6b6258';
+  for (let i = 0; i < 60; i++) { const x = (i*97)%720, y = (i*181)%480; ug.beginPath(); ug.arc(x, y, 3+(i%4), 0, 7); ug.fill(); }
+  ug.fillStyle = '#d4552b'; ug.beginPath(); ug.ellipse(360+Math.cos(t)*120, 240+Math.sin(t*1.3)*60, 24, 9, t, 0, 7); ug.fill();
+}
+let mapView = true;
+addEventListener('keydown', e => { if (e.key === 'm') mapView = !mapView; });
+function size() { R.resize(innerWidth, innerHeight, Math.min(devicePixelRatio || 1, 2)); }
+addEventListener('resize', size); size();
+const grid = { NX: Ripple.NX, NY: Ripple.NY, W: Ripple.W, HH: Ripple.HH, X0: Ripple.X0, Y0: Ripple.Y0, H: Ripple.H };
+let n = 0, tsum = 0, tn = 0;
+function frame(ms) {
+  Ripple.step(st); Ripple.step(st);
+  paintUnder(ms / 1000);
+  const sc = Math.min(innerWidth / 1300, innerHeight / 900);
+  const view = { scale: sc, ox: innerWidth / 2, oy: innerHeight / 2 };
+  const a = performance.now();
+  R.draw({ view, t: ms / 1000, u: st.u, prev: st.up, grid, map: st.map, mapView, under, area: { x: 600, y: 400 } });
+  tsum += performance.now() - a; tn++;
+  if (++n % 30 === 0) { document.getElementById('info').textContent = R.kind + ' q=' + R.quality + ' cpu/draw=' + (tsum/tn).toFixed(2) + 'ms'; tsum = tn = 0; }
+  if (!R.lost) requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script></body></html>

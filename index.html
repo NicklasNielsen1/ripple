@@ -1,0 +1,835 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Ripple</title>
+<!--
+  ============================================================================
+   RIPPLE: a wave puzzle in ink and paper
+  ============================================================================
+
+   READING GUIDE: the files, in a good order to read them
+
+     1. waves.js          The rules. The pond is a grid of little cells; every
+                          1/120 s each cell is pulled towards its neighbours,
+                          and that makes waves. Also: pieces, measuring how
+                          much each lotus and boat bobs, and the win meter.
+                          (This is the most important file. Start here.)
+     2. levels/world1.js  The levels: plain lists of where things are.
+        ... world3.js
+     3. index.html        This file: the "shell" around the rules. Menus,
+                          buttons, dragging pieces with mouse or finger, the
+                          main loop that keeps time, and saving your progress.
+     4. render.js         Paints the water with WebGL (the graphics card):
+                          paper, a watercolour wash, ink lines on the wave
+                          crests, and the pond bottom shimmering through.
+     5. ink.js            Paints everything on top in "brush ink": bobbers,
+                          walls, reeds, lotuses, boats, the ensō meter and
+                          the red seal.
+     6. sound.js          Makes every sound from scratch with Web Audio.
+     7. check-levels.js   Run with Node: plays every level's built-in solution
+                          to make sure each level can be won (and not by accident).
+
+   HOW THE PAGE IS BUILT
+
+     Two canvases are stacked on top of each other:
+       * #water (bottom): render.js paints the paper and the water here.
+       * #ink (top, see-through): ink.js paints the pieces here. It is
+         "multiplied" onto the paper below (CSS mix-blend-mode: multiply),
+         which is how ink soaks into real paper: it can only darken.
+     The buttons, the hint and the menus are ordinary HTML on top.
+
+   TESTING (in the browser console)
+     game.startLevel(3); game.useSolution(); game.run(30)   -> true if won
+     game.place('bobber', 100, 50)  game.pieces  game.amps  game.meter
+     Type "dev" on the page (or add ?unlock to the address) to open every level.
+     Add ?nogl to the address to test the plain (non-WebGL) drawing.
+  ============================================================================
+-->
+<style>
+  /* ---- Colours, shared with ink.js and render.js ---- */
+  :root { --paper: #f2e8d5; --paper2: #e8dcc3; --ink: #1f1d1c; --soft: #6b6257;
+          --indigo: #27466b; --red: #cf3f26; }
+  * { box-sizing: border-box; }
+  /* Without this, an element given its own "display" style would ignore the hidden attribute. */
+  [hidden] { display: none !important; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--paper); color: var(--ink);
+    font-family: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Palatino, Georgia, serif;
+    overscroll-behavior: none; user-select: none; -webkit-user-select: none; }
+
+  /* ---- The two stacked canvases ---- */
+  #water, #ink { position: fixed; left: 0; top: 0; display: block; }
+  #ink { mix-blend-mode: multiply; touch-action: none; }   /* touch-action: none = the page doesn't scroll when you drag */
+
+  /* ---- Paper "cards" for the hint, menus and messages ---- */
+  .card { background: rgba(242, 232, 213, .9); border: 1.5px solid rgba(31, 29, 28, .6);
+    border-radius: 3px 10px 5px 12px; box-shadow: 2px 3px 0 rgba(31, 29, 28, .12); }
+
+  /* ---- Top bar: level name and hint on the left, buttons on the right ---- */
+  #top { position: fixed; top: 10px; left: 10px; right: 10px; display: flex; gap: 10px;
+    align-items: flex-start; justify-content: space-between; pointer-events: none; }
+  #hud { padding: 7px 12px; max-width: 460px; }
+  #hud h1 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: .3px; }
+  #hud p { margin: 3px 0 0; font-size: 13.5px; line-height: 1.3; color: #3b3632; }
+  #hud .count { color: var(--soft); font-size: 12.5px; }
+  #corner { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; pointer-events: auto; }
+
+  button { font: inherit; font-size: 14px; color: var(--ink); background: rgba(242, 232, 213, .94);
+    border: 1.5px solid var(--ink); border-radius: 3px 8px 4px 9px; padding: 5px 11px; cursor: pointer; }
+  button:hover { background: var(--paper2); }
+  button.on { background: var(--ink); color: var(--paper); }
+  button.primary { background: var(--red); border-color: #8e2a17; color: #fff4e6; }
+  button:disabled { opacity: .4; cursor: default; }
+
+  /* ---- The tray of pieces at the bottom ---- */
+  #tray { position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px;
+    flex-wrap: wrap; justify-content: center; width: max-content; max-width: calc(100% - 150px); }
+  #tray button { display: flex; align-items: center; gap: 6px; padding: 4px 10px 4px 5px; touch-action: none; }
+  #tray button canvas { width: 30px; height: 30px; }
+  #tray button.empty { opacity: .45; }
+
+  /* ---- A short message above the tray ---- */
+  #toast { position: fixed; bottom: 66px; left: 50%; transform: translateX(-50%); padding: 5px 12px;
+    font-size: 14px; pointer-events: none; transition: opacity .3s; opacity: 0; white-space: nowrap; }
+  #toast.show { opacity: 1; }
+
+  /* ---- The level title that fades out when a level starts ---- */
+  #title { position: fixed; left: 0; right: 0; top: 40%; text-align: center; pointer-events: none;
+    font-size: 40px; letter-spacing: 2px; color: var(--ink); opacity: 0; }
+  #title small { display: block; font-size: 15px; letter-spacing: 1px; color: var(--soft); margin-top: 4px; }
+  #title.show { animation: titleFade 2.2s ease-out forwards; }
+  @keyframes titleFade { 0% { opacity: 0; transform: translateY(6px); } 15% { opacity: .92; transform: none; }
+                         65% { opacity: .92; } 100% { opacity: 0; } }
+
+  /* ---- Menus (level select and the win card) ---- */
+  .overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    background: rgba(242, 232, 213, .55); padding: 16px; overflow: auto; }
+  .panel { width: min(560px, 100%); max-height: 100%; overflow: auto; text-align: center; padding: 22px 22px 18px; }
+  .panel h2 { margin: 0; font-size: 46px; font-weight: 500; letter-spacing: 6px; }
+  .panel .kanji { font-size: 15px; letter-spacing: 6px; color: var(--red); margin-bottom: 4px; }
+  .panel p { margin: 6px 0 12px; color: #3b3632; font-size: 15px; line-height: 1.4; }
+  .world { text-align: left; margin-top: 14px; }
+  .world h3 { margin: 0 0 6px; font-size: 14px; color: var(--soft); font-weight: 600; letter-spacing: .5px; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .lvl { padding: 7px 4px 6px; line-height: 1.25; }
+  .lvl b { display: block; font-size: 13.5px; font-weight: 600; }
+  /* Little red seals instead of stars. */
+  .seals { display: inline-flex; gap: 4px; margin-top: 4px; height: 11px; }
+  .seals i { width: 10px; height: 10px; border: 1.3px solid var(--red); border-radius: 2px; opacity: .35; }
+  .seals i.got { background: var(--red); opacity: 1; }
+  #winSeals .seals { height: 30px; gap: 12px; }
+  #winSeals .seals i { width: 28px; height: 28px; border-width: 2px; border-radius: 4px; }
+  .rowc { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin-top: 12px; }
+  #win { background: rgba(242, 232, 213, .25); align-items: flex-end; padding-bottom: 12vh; }
+  #win .panel { width: min(430px, 100%); }
+  #win h2 { font-size: 30px; letter-spacing: 2px; }
+
+  /* ---- Phones and other small or touch screens ---- */
+  @media (pointer: coarse), (max-width: 700px) {
+    #tray button { padding: 6px 10px 6px 6px; font-size: 13px; }
+    #hud { padding: 5px 9px; max-width: 300px; }
+    #hud h1 { font-size: 15px; }
+    #hud p { font-size: 12px; }
+    #corner button { padding: 6px 9px; font-size: 13px; }
+    .panel h2 { font-size: 36px; }
+  }
+</style>
+</head>
+<body>
+<canvas id="water"></canvas>
+<canvas id="ink"></canvas>
+
+<div id="top" hidden>
+  <div id="hud" class="card">
+    <h1 id="lvlName"></h1>
+    <p id="lvlHint"></p>
+    <p class="count" id="lvlCount"></p>
+    <p id="turn" hidden style="color:var(--red)">Tip: turn your phone sideways for a bigger pond.</p>
+  </div>
+  <div id="corner">
+    <button id="btnMenu">Levels</button>
+    <button id="btnRestart">Restart</button>
+    <button id="btnSolution">Solution</button>
+    <button id="btnMap" title="Shade where the water bobs most (key M)">Ink map</button>
+    <button id="btnSound"></button>
+  </div>
+</div>
+
+<div id="tray" hidden></div>
+<div id="toast" class="card"></div>
+<div id="title"></div>
+
+<div id="menu" class="overlay">
+  <div class="panel card">
+    <div class="kanji">波紋</div>
+    <h2>RIPPLE</h2>
+    <p>Place bobbers on the pond. Where their crests meet, the water bobs; where a crest meets a trough, it stays calm. Make every lotus bob and keep every boat still.</p>
+    <p id="devNote" hidden style="color:var(--red)">Dev mode: all levels open. Type "dev" again to turn it off.</p>
+    <div id="worlds"></div>
+    <!-- TEMPORARY, for testing on a phone: remove this button (and its line in showMenu and
+         its onclick below) when it is no longer needed. Typing "dev" keeps working without it. -->
+    <div class="rowc"><button id="btnDev" style="opacity:.6;font-size:12px"></button></div>
+  </div>
+</div>
+
+<div id="win" class="overlay" hidden>
+  <div class="panel card">
+    <h2 id="winTitle"></h2>
+    <div id="winSeals"></div>
+    <p id="winText"></p>
+    <div class="rowc">
+      <button id="btnKeep">Keep tinkering</button>
+      <button id="btnWinMenu">Levels</button>
+      <button id="btnNext" class="primary">Next level</button>
+    </div>
+  </div>
+</div>
+
+<script src="waves.js"></script>
+<script src="render.js"></script>
+<script src="ink.js"></script>
+<script src="sound.js"></script>
+<script src="levels/world1.js"></script>
+<script src="levels/world2.js"></script>
+<script src="levels/world3.js"></script>
+<script>
+'use strict';
+// ============================================================================
+//  The game shell. Sections:
+//    Setup and saved progress
+//    Fitting the pond to the window
+//    Starting a level, the tray, the solution
+//    Dragging pieces (mouse and finger)
+//    Winning
+//    The main loop (keeping time) and drawing
+//    Menus, buttons and keys
+//    window.game, for testing in the console
+// ============================================================================
+
+// ---- Setup and saved progress -----------------------------------------------
+
+const P = Ripple;                      // the rules (waves.js)
+const LEVELS = globalThis.LEVELS || [];
+const $ = id => document.getElementById(id);
+const WORLD_NAMES = { 1: 'World 1 · Pond', 2: 'World 2 · Harbour', 3: 'World 3 · Shallows' };
+const TRAY_ORDER = ['bobber', 'anti', 'wall', 'bar', 'lens', 'reeds'];
+// How far from a turnable piece's centre its "turn handle" sits (world units).
+const HANDLE_DIST = { wall: 130, bar: 148, lens: 80 };
+// A pond that just ripples behind the menu.
+const MENU_POND = { id: 'menu', sources: [{ x: -260, y: -90 }, { x: 240, y: 130 }, { x: 60, y: -260, anti: true }] };
+
+// Progress is a little record of the best number of seals (1-3) per level id,
+// kept in this browser's localStorage. (try/catch: some browsers block storage.)
+let progress = {};
+try { progress = JSON.parse(localStorage.getItem('ripple-progress')) || {}; } catch (e) {}
+function saveProgress() { try { localStorage.setItem('ripple-progress', JSON.stringify(progress)); } catch (e) {} }
+
+// "Dev mode" opens every level (for testing). ?unlock in the address does the same.
+let unlockAll = location.search.includes('unlock');
+try { if (localStorage.getItem('ripple-dev') === '1') unlockAll = true; } catch (e) {}
+const isUnlocked = i => unlockAll || i === 0 || (progress[LEVELS[i - 1].id] || 0) > 0;
+
+// ---- The canvases and the painters ----
+let waterCanvas = $('water');
+const inkCanvas = $('ink'), ictx = inkCanvas.getContext('2d');
+let R = RippleRender.create(waterCanvas, { nogl: location.search.includes('nogl') });
+// The "underwater" picture (sandy bottom, sand banks, koi). ink.js paints it,
+// render.js shows it through the water with a shimmer. It covers the pond only.
+const under = document.createElement('canvas');
+under.width = 720; under.height = 480;
+const uctx = under.getContext('2d');
+const GRID = { NX: P.NX, NY: P.NY, W: P.W, HH: P.HH, X0: P.X0, Y0: P.Y0, H: P.H };
+
+
+// ---- Fitting the pond to the window -------------------------------------------
+// The pond is 1200 x 800 world units. We work out a "view": the scale (CSS
+// pixels per world unit) and where the pond's centre goes on screen, leaving
+// room for the top bar and the tray.
+
+let W = 0, Hh = 0, dpr = 1;
+let view = { scale: 1, ox: 0, oy: 0 };
+
+function resize() {
+  W = innerWidth; Hh = innerHeight;
+  dpr = Math.min(2, window.devicePixelRatio || 1);   // more than 2x sharpness costs a lot and barely shows
+  R.resize(W, Hh, dpr);
+  inkCanvas.width = Math.round(W * dpr); inkCanvas.height = Math.round(Hh * dpr);
+  inkCanvas.style.width = W + 'px'; inkCanvas.style.height = Hh + 'px';
+  fit();
+}
+
+function fit() {
+  const small = W < 700 || Hh < 520;
+  const top = small ? 58 : 84, bottom = small ? 56 : 70, side = small ? 6 : 24;
+  const aw = W - 2 * side, ah = Math.max(100, Hh - top - bottom);
+  const scale = Math.max(0.05, Math.min(aw / 1240, ah / 840));
+  view = { scale, ox: W / 2, oy: top + ah / 2 };
+  $('turn').hidden = !(W < H_PORTRAIT_LIMIT && Hh > W);
+}
+const H_PORTRAIT_LIMIT = 700;
+
+// Converting between screen (CSS pixels) and world units.
+const toWorld = (sx, sy) => [(sx - view.ox) / view.scale, (sy - view.oy) / view.scale];
+const toScreen = (x, y) => [view.ox + x * view.scale, view.oy + y * view.scale];
+
+
+// ---- Starting a level, the tray, the solution ----------------------------------
+
+let mode = 'menu';          // 'menu' | 'play' | 'won'
+let levelIndex = 0, level = MENU_POND;
+let st = null;              // the running game (from waves.js)
+let usedSolution = false;
+let mapView = false;        // the Ink map view
+let selected = null;        // the piece that is selected (it shows its turn handle)
+let drag = null;            // what the pointer is doing right now (see "Dragging pieces")
+let armed = null;           // a piece type picked in the tray, waiting for a tap on the pond
+let looks = [];             // per lotus/boat: animation state (how open the flower is, ...)
+let wonAt = 0, winShown = false, sealSounded = false, lastSeals = 0;
+let playStart = 0;          // when the level started (performance.now), to keep the first sounds quiet
+
+function newGame(lv) {
+  st = P.createGame(lv, { map: true });   // map: also keep the Ink map average
+  P.warmUp(st);                           // the fixed bobbers ripple for 6 s first
+  looks = st.targets.map(T => ({ bloom: T.kind === 'lotus' && T.happy ? 1 : 0, wasHappy: T.happy }));
+}
+
+function startLevel(i) {
+  levelIndex = i; level = LEVELS[i];
+  newGame(level);
+  mode = 'play'; usedSolution = false; selected = null; drag = null; armed = null;
+  winShown = false; sealSounded = false; playStart = performance.now();
+  $('lvlName').textContent = `${level.id.replace('w', '').replace('-', '·')}  ${level.name}`;
+  $('lvlHint').textContent = level.hint || '';
+  $('menu').hidden = true; $('win').hidden = true; $('top').hidden = false; $('tray').hidden = false;
+  buildTray();
+  // The big title that fades away.
+  const t = $('title');
+  t.innerHTML = `${level.name}<small>${WORLD_NAMES[+level.id[1]] || ''}</small>`;
+  t.classList.remove('show'); void t.offsetWidth; t.classList.add('show');
+}
+
+function restart() { if (level !== MENU_POND) startLevel(levelIndex); }
+
+// Shows the built-in solution: a fresh start with the solution's pieces placed.
+// (A level solved this way only earns 1 seal.)
+function useSolution() {
+  startLevel(levelIndex);
+  for (const pc of level.solution || []) P.addPiece(st, pc);
+  usedSolution = true;
+  updateTray();
+  toast('Here is one solution. Watch the water settle.');
+}
+
+// The pieces still in the tray: how many of this type the level gives, minus
+// how many are on the pond.
+function piecesLeft(type) {
+  return ((level.tray || {})[type] || 0) - st.pieces.filter(p => p.type === type && !p.dying).length;
+}
+function piecesUsed() { return st.pieces.filter(p => !p.dying).length; }
+
+function buildTray() {
+  const tray = $('tray');
+  tray.innerHTML = '';
+  for (const type of TRAY_ORDER) {
+    if (!(level.tray || {})[type]) continue;
+    const b = document.createElement('button');
+    b.dataset.type = type;
+    b.title = P.TYPES[type].label;
+    const icon = document.createElement('canvas');
+    icon.width = icon.height = 64;
+    Ink.drawIcon(icon.getContext('2d'), type, 64);
+    const label = document.createElement('span');
+    b.append(icon, label);
+    // Press on a tray button and drag onto the pond; or just tap it, then tap the pond.
+    b.addEventListener('pointerdown', e => trayDown(e, type));
+    tray.append(b);
+  }
+  const rm = document.createElement('button');
+  rm.id = 'btnRemove'; rm.textContent = 'Remove';
+  rm.onclick = () => { if (selected) removePiece(selected); };
+  tray.append(rm);
+  updateTray();
+}
+
+function updateTray() {
+  for (const b of $('tray').querySelectorAll('button[data-type]')) {
+    const type = b.dataset.type, n = piecesLeft(type);
+    b.querySelector('span').textContent = `${P.TYPES[type].label} ×${n}`;
+    b.classList.toggle('empty', n <= 0);
+    b.classList.toggle('on', armed === type);
+  }
+  const rm = $('btnRemove');
+  if (rm) rm.disabled = !selected;
+  $('lvlCount').textContent = `Pieces used: ${piecesUsed()}  ·  par ${level.par}`;
+}
+
+function removePiece(pc) {
+  P.removePiece(st, pc);
+  if (selected === pc) selected = null;
+  Sound.play('remove');
+  Ink.splat(pc.x, pc.y, 5, Ink.COLORS.indigo);
+  updateTray();
+}
+
+// A short message above the tray, gone after a moment.
+let toastTimer = 0;
+function toast(msg) {
+  const t = $('toast');
+  t.textContent = msg; t.classList.toggle('show', !!msg);
+  clearTimeout(toastTimer);
+  if (msg) toastTimer = setTimeout(() => t.classList.remove('show'), 2200);
+}
+
+
+// ---- Dragging pieces (mouse and finger) ---------------------------------------
+// We use "pointer events", which work the same for a mouse, a finger and a pen.
+// `drag` remembers what the current press is doing:
+//   { kind: 'new',    type }   a piece being dragged out of the tray
+//   { kind: 'move',   piece }  an existing piece being moved
+//   { kind: 'rotate', piece }  a piece being turned by its handle
+// While you drag, the piece really moves in the water (the waves change live).
+// If the pointer goes somewhere the piece isn't allowed, the piece waits at its
+// last good spot and a faded "✕" ghost follows the pointer instead.
+
+const inPond = (x, y) => Math.abs(x) <= P.AREA.x && Math.abs(y) <= P.AREA.y;
+
+// The world-unit size of a comfortable finger, so small things are still easy to grab.
+const grab = px => Math.max(px, 22 / view.scale);
+
+// Which piece (if any) is under the point (x, y)? The top-most one wins.
+function pieceAt(x, y) {
+  for (let n = st.pieces.length - 1; n >= 0; n--) {
+    const pc = st.pieces[n];
+    if (pc.dying) continue;
+    if (pc.kernel) { if (Math.hypot(x - pc.sx, y - pc.sy) < grab(26)) return pc; }
+    else if (P.sdf(pc.layer.shape, x, y) < grab(10) - 10) return pc;
+  }
+  return null;
+}
+
+// Where the turn handle of a piece is (or null for pieces that don't turn).
+function handlePos(pc) {
+  if (!pc || !P.TYPES[pc.type].rotate) return null;
+  const a = pc.sa * Math.PI / 180, d = HANDLE_DIST[pc.type];
+  return { x: pc.sx + Math.cos(a) * d, y: pc.sy + Math.sin(a) * d };
+}
+
+function trayDown(e, type) {
+  e.preventDefault();
+  Sound.wake();
+  if (mode === 'menu') return;
+  if (piecesLeft(type) <= 0) { Sound.play('deny'); toast('No more of those: move or remove one on the pond.'); return; }
+  drag = { kind: 'new', type, piece: null, sx0: e.clientX, sy0: e.clientY, moved: false };
+}
+
+function pointerDown(e) {
+  Sound.wake();
+  if (mode === 'menu' || !st) return;
+  const [x, y] = toWorld(e.clientX, e.clientY);
+  // 1. The turn handle of the selected piece?
+  const h = handlePos(selected);
+  if (h && Math.hypot(x - h.x, y - h.y) < grab(18)) {
+    drag = { kind: 'rotate', piece: selected };
+    Sound.play('pick');
+    return;
+  }
+  // 2. A piece?
+  const pc = pieceAt(x, y);
+  if (pc) {
+    selected = pc;
+    drag = { kind: 'move', piece: pc, offX: pc.x - x, offY: pc.y - y };
+    Sound.play('pick');
+    updateTray();
+    return;
+  }
+  // 3. A piece type picked in the tray: put one here.
+  if (armed) { placeAt(armed, x, y); return; }
+  // 4. Empty water: let go of the selection.
+  selected = null;
+  updateTray();
+}
+
+function pointerMove(e) {
+  if (!drag) return;
+  const [x, y] = toWorld(e.clientX, e.clientY);
+  drag.wx = x; drag.wy = y;
+  if (drag.kind === 'new') {
+    // Don't start until the finger has really moved (a tap means "pick this type").
+    if (!drag.moved && Math.hypot(e.clientX - drag.sx0, e.clientY - drag.sy0) < 8) return;
+    drag.moved = true;
+    drag.why = inPond(x, y) ? P.whyNotBuildable(st, drag.type, x, y, drag.piece ? drag.piece.angle : 0, drag.piece) : 'off the pond';
+    if (!drag.why) {
+      if (!drag.piece) {
+        // First good spot: the piece goes into the water.
+        drag.piece = P.addPiece(st, { type: drag.type, x, y, angle: 0 });
+        selected = drag.piece; armed = null;
+        Sound.play('drop');
+        updateTray();
+      } else P.movePiece(st, drag.piece, x, y);
+    }
+  } else if (drag.kind === 'move') {
+    const pc = drag.piece, px = x + drag.offX, py = y + drag.offY;
+    drag.why = inPond(px, py) ? P.whyNotBuildable(st, pc.type, px, py, pc.angle, pc) : 'off the pond';
+    if (!drag.why) P.movePiece(st, pc, px, py);
+  } else if (drag.kind === 'rotate') {
+    const pc = drag.piece;
+    let a = Math.atan2(y - pc.sy, x - pc.sx) * 180 / Math.PI;
+    // Keep the angle continuous (no jump from +180 to -180), so the piece doesn't
+    // spin the long way round.
+    while (a - pc.angle > 180) a -= 360;
+    while (a - pc.angle < -180) a += 360;
+    if (!P.whyNotBuildable(st, pc.type, pc.x, pc.y, a, pc)) {
+      if (Math.abs(a - pc.angle) > 2) Sound.play('turn');
+      P.movePiece(st, pc, pc.x, pc.y, a);
+    }
+  }
+}
+
+function pointerUp() {
+  if (!drag) return;
+  const d = drag;
+  drag = null;
+  if (d.kind === 'new') {
+    if (!d.moved) {                 // a tap on a tray button: pick (or un-pick) that type
+      armed = armed === d.type ? null : d.type;
+      if (armed) toast('Now tap the pond to place it.');
+    } else if (!d.piece) {
+      Sound.play('deny');
+      if (d.why !== 'off the pond') toast(`Can't put it there: ${d.why}.`);
+    }
+  } else if (d.kind === 'move') {
+    if (d.why === 'off the pond') removePiece(d.piece);              // dragged off the pond: back to the tray
+    else if (d.why) { Sound.play('deny'); toast(`Can't put it there: ${d.why}.`); }
+    else Sound.play('drop');
+  }
+  updateTray();
+}
+
+// Puts a piece of `type` at (x, y) after a tap (used with a picked tray type).
+function placeAt(type, x, y) {
+  if (piecesLeft(type) <= 0) { armed = null; updateTray(); return null; }
+  const why = inPond(x, y) ? P.whyNotBuildable(st, type, x, y, 0) : 'off the pond';
+  if (why) { Sound.play('deny'); toast(`Can't put it there: ${why}.`); return null; }
+  const pc = P.addPiece(st, { type, x, y, angle: 0 });
+  selected = pc;
+  if (piecesLeft(type) <= 0) armed = null;
+  Sound.play('drop');
+  Ink.splat(x, y, 4, Ink.COLORS.indigo);
+  updateTray();
+  return pc;
+}
+
+inkCanvas.addEventListener('pointerdown', pointerDown);
+addEventListener('pointermove', pointerMove);
+addEventListener('pointerup', pointerUp);
+addEventListener('pointercancel', pointerUp);
+
+
+// ---- Winning -------------------------------------------------------------------
+// When the meter fills, the game keeps running (you can watch the water), a red
+// seal stamps the corner of the "painting", and then the win card appears.
+
+function checkWin() {
+  if (mode !== 'play' || !st.won) return;
+  mode = 'won'; wonAt = performance.now(); sealSounded = false; winShown = false;
+  // Seals (like stars): 3 for using no more pieces than par, 2 for one more, else 1.
+  const used = piecesUsed();
+  let seals = used <= level.par ? 3 : used === level.par + 1 ? 2 : 1;
+  if (usedSolution) seals = 1;
+  lastSeals = seals;
+  if (seals > (progress[level.id] || 0)) { progress[level.id] = seals; saveProgress(); }
+}
+
+function showWin() {
+  winShown = true;
+  $('winTitle').textContent = level.name;
+  $('winSeals').innerHTML = sealsHtml(lastSeals);
+  const used = piecesUsed();
+  $('winText').textContent = usedSolution
+    ? 'Solved with the built-in solution: 1 seal. Try it yourself for more.'
+    : `You used ${used} piece${used === 1 ? '' : 's'} (par ${level.par}).` +
+      (lastSeals < 3 ? ` Can you do it with ${level.par}?` : ' A perfect ripple.');
+  $('btnNext').hidden = levelIndex >= LEVELS.length - 1;
+  $('win').hidden = false;
+}
+
+function sealsHtml(n) {
+  return '<span class="seals">' + [1, 2, 3].map(k => `<i class="${k <= n ? 'got' : ''}"></i>`).join('') + '</span>';
+}
+
+
+// ---- The main loop (keeping time) and drawing -----------------------------------
+// The browser calls frame() about 60 times a second. The rules must advance in
+// fixed steps of exactly 1/120 s (so the game matches the checker), so we keep
+// a "bank" of elapsed time and take out whole steps. If the device is too slow,
+// at most 8 steps run per frame and the game simply runs a little slower.
+
+let last = performance.now(), stepBank = 0, frameMs = 16;
+
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  frameMs += ((dt * 1000) - frameMs) * 0.05;
+
+  // Recreate the painter if the graphics card dropped our WebGL context.
+  if (R.lost) recreateRenderer();
+
+  // 1. Advance the rules.
+  stepBank += dt;
+  let n = 0;
+  while (stepBank >= P.DT && n < 8) { P.step(st); stepBank -= P.DT; n++; }
+  if (n === 8) stepBank = 0;
+  checkWin();
+
+  // 2. Lotuses open and close; play a note when one changes.
+  const quiet = now - playStart < 600;     // no sound storm in the first moment
+  st.targets.forEach((T, i) => {
+    const lk = looks[i];
+    if (T.kind === 'lotus') lk.bloom += ((T.happy ? 1 : 0) - lk.bloom) * Math.min(1, dt * 3);
+    if (mode !== 'menu' && !quiet && T.happy !== lk.wasHappy) {
+      if (T.kind === 'lotus') Sound.play(T.happy ? 'bloom' : 'wilt', { note: i % 8 });
+      else if (!T.happy) Sound.play('rock');
+    }
+    lk.wasHappy = T.happy;
+  });
+  Sound.setWater(waviness());
+  Ink.updateParticles(dt);
+
+  // 3. Paint.
+  paint(now);
+
+  // 4. The win card appears a moment after the seal lands.
+  if (mode === 'won' && !winShown && now - wonAt > 1500) showWin();
+  requestAnimationFrame(frame);
+}
+
+// Paints one picture: the water first (render.js), then the ink on top (ink.js).
+function paint(now) {
+  Ink.drawUnderwater(uctx, underScene(), now / 1000);
+  // u is the water now, prev the water one step (1/120 s) earlier: from the two,
+  // render.js works out where each spot is in its up-and-down beat (its "phase").
+  R.draw({ view, t: now / 1000, u: st.u, prev: st.up, grid: GRID, map: st.map, mapView, under, area: P.AREA });
+  drawInk(now / 1000, now);
+}
+
+// For testing: paints a picture right now and returns it as a PNG image (a
+// "data URL"), with the ink multiplied onto the water just like on screen.
+// (The buttons and menus are HTML, so they are not in it.)
+function snapshot() {
+  paint(performance.now());
+  const c = document.createElement('canvas');
+  c.width = inkCanvas.width; c.height = inkCanvas.height;
+  const x = c.getContext('2d');
+  x.drawImage(waterCanvas, 0, 0, c.width, c.height);   // must happen right after painting, before the browser shows the frame
+  x.globalCompositeOperation = 'multiply';
+  x.drawImage(inkCanvas, 0, 0);
+  return c.toDataURL('image/png');
+}
+
+// How wavy the pond is overall (0..1), for the water sound. We look at every
+// 97th cell only: enough for a rough average, and very cheap.
+function waviness() {
+  let s = 0, c = 0;
+  for (let k = 0; k < st.u.length; k += 97) { s += Math.abs(st.u[k]); c++; }
+  return Math.min(1, (s / c) * 3);
+}
+
+// What the underwater layer shows: the level's sand banks and rocks, plus any
+// sand pieces (fading in and out with them).
+function underScene() {
+  const sand = (level.sand || []).map(s => Object.assign({ p: 1 }, s, { shape: s.shape || 'ellipse' }));
+  for (const pc of st.pieces) {
+    const T = P.TYPES[pc.type];
+    if (T.kind === 'sand') sand.push(Object.assign({ shape: T.shape.type, x: pc.sx, y: pc.sy, angle: pc.sa, p: pc.p }, T.shape));
+  }
+  return { seed: levelIndex + 1, sand, rocks: level.rocks || [] };
+}
+
+// Paints the ink layer: everything on the pond, then the meter and the seal.
+function drawInk(t, now) {
+  const c = ictx;
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  c.clearRect(0, 0, inkCanvas.width, inkCanvas.height);
+  // World units from here on: (x, y) in the pond lands on the right pixel.
+  const s = view.scale * dpr;
+  c.setTransform(s, 0, 0, s, view.ox * dpr, view.oy * dpr);
+  const px = 1 / view.scale;                       // one CSS pixel, in world units
+  const opts = pc => ({ selected: pc === selected, dragging: !!drag && drag.piece === pc,
+    handle: pc === selected ? handlePos(pc) : null, t, px });
+
+  for (const z of level.zones || []) Ink.drawZone(c, z, px);
+  // Back to front: sand (mostly underwater), reeds, walls and rocks, then the
+  // lotuses and boats, then the bobbers on top.
+  for (const pc of st.pieces) if (P.TYPES[pc.type].kind === 'sand') Ink.drawPiece(c, pc, opts(pc));
+  for (const r of level.reeds || []) Ink.drawReeds(c, r, t, px);
+  for (const pc of st.pieces) if (pc.type === 'reeds') Ink.drawPiece(c, pc, opts(pc));
+  for (const w of level.walls || []) Ink.drawWall(c, w, px);
+  for (const r of level.rocks || []) Ink.drawRock(c, r, px);
+  for (const pc of st.pieces) if (pc.type === 'wall') Ink.drawPiece(c, pc, opts(pc));
+  st.targets.forEach((T, i) => {
+    const h = P.heightAt(st, T.x, T.y);
+    if (T.kind === 'lotus')
+      Ink.drawLotus(c, T, { h, ratio: T.amp / T.need, happy: T.happy, bloom: looks[i].bloom, t, px });
+    else
+      Ink.drawBoat(c, T, { h, slope: P.slopeAt(st, T.x, T.y), ratio: T.max / Math.max(T.amp, 1e-6), happy: T.happy, t, px });
+  });
+  for (const f of level.sources || []) Ink.drawFixedSource(c, f, t, px);
+  for (const pc of st.pieces) if (pc.kernel) Ink.drawPiece(c, pc, opts(pc));
+  // A faded ghost where the pointer is, when the piece can't go there.
+  if (drag && drag.why && drag.wx !== undefined && (drag.kind !== 'new' || drag.moved)) {
+    const type = drag.piece ? drag.piece.type : drag.type;
+    const a = drag.piece ? drag.piece.sa : 0;
+    const gx = drag.kind === 'move' ? drag.wx + drag.offX : drag.wx, gy = drag.kind === 'move' ? drag.wy + drag.offY : drag.wy;
+    Ink.drawPiece(c, { type, sx: gx, sy: gy, sa: a, p: 1 }, { bad: true, t, px });
+  }
+  Ink.drawParticles(c, px);
+
+  if (mode === 'menu') return;
+  // Screen pixels from here on: the meter (bottom right) and the seal.
+  c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const small = W < 700 || Hh < 520;
+  const r = small ? 20 : 27;
+  Ink.drawEnso(c, W - r - (small ? 14 : 22), Hh - r - (small ? 12 : 20), r, st.meter, t);
+  if (mode === 'won') {
+    // The seal lands on the top-right corner of the pond, like an artist's seal.
+    const k = Math.min(1, (now - wonAt) / 900);
+    if (k >= 0.5 && !sealSounded) {
+      sealSounded = true;
+      Sound.play('stamp');
+      setTimeout(() => Sound.play('win'), 350);
+      for (const T of st.targets) if (T.kind === 'lotus') Ink.splat(T.x, T.y, 10, Ink.COLORS.vermilion);
+    }
+    const [sx, sy] = toScreen(P.AREA.x - 70, -P.AREA.y + 70);
+    Ink.drawSeal(c, sx, sy, Math.max(54, 120 * view.scale), k);
+  }
+}
+
+// If the WebGL context is lost, swap in a fresh canvas painted the plain way.
+function recreateRenderer() {
+  const fresh = document.createElement('canvas');
+  fresh.id = 'water';
+  waterCanvas.replaceWith(fresh);
+  waterCanvas = fresh;
+  R = RippleRender.create(fresh, { nogl: true });
+  resize();
+}
+
+
+// ---- Menus, buttons and keys ----------------------------------------------------
+
+function showMenu() {
+  mode = 'menu'; level = MENU_POND; levelIndex = 0;
+  newGame(MENU_POND);
+  selected = null; drag = null; armed = null;
+  $('top').hidden = true; $('tray').hidden = true; $('win').hidden = true; $('menu').hidden = false;
+  $('devNote').hidden = !unlockAll;
+  $('btnDev').textContent = unlockAll ? 'Dev mode: on' : 'Dev mode';   // TEMPORARY
+  const worlds = $('worlds');
+  worlds.innerHTML = '';
+  const byWorld = {};
+  LEVELS.forEach((lv, i) => (byWorld[lv.id[1]] = byWorld[lv.id[1]] || []).push(i));
+  for (const w of Object.keys(byWorld).sort()) {
+    const sec = document.createElement('div');
+    sec.className = 'world';
+    sec.innerHTML = `<h3>${WORLD_NAMES[w] || 'World ' + w}</h3>`;
+    const grid = document.createElement('div');
+    grid.className = 'grid';
+    for (const i of byWorld[w]) {
+      const lv = LEVELS[i], open = isUnlocked(i);
+      const b = document.createElement('button');
+      b.className = 'lvl';
+      b.disabled = !open;
+      b.innerHTML = `<b>${lv.id.slice(1).replace('-', '·')}  ${open ? lv.name : '· · ·'}</b>` + sealsHtml(progress[lv.id] || 0);
+      b.onclick = () => { Sound.play('click'); startLevel(i); };
+      grid.append(b);
+    }
+    sec.append(grid);
+    worlds.append(sec);
+  }
+}
+
+function toggleDev() {
+  unlockAll = !unlockAll;
+  try { localStorage.setItem('ripple-dev', unlockAll ? '1' : '0'); } catch (e) {}
+  if (mode === 'menu') showMenu(); else toast(unlockAll ? 'Dev mode on: all levels open.' : 'Dev mode off.');
+}
+
+function setMapView(on) {
+  mapView = on;
+  $('btnMap').classList.toggle('on', on);
+}
+function updateSoundButton() { $('btnSound').textContent = Sound.muted ? 'Sound: off' : 'Sound: on'; }
+
+$('btnMenu').onclick = () => { Sound.play('click'); showMenu(); };
+$('btnRestart').onclick = () => { Sound.play('click'); restart(); };
+$('btnSolution').onclick = () => { Sound.play('click'); useSolution(); };
+$('btnMap').onclick = () => { Sound.play('click'); setMapView(!mapView); };
+$('btnSound').onclick = () => { Sound.wake(); Sound.muted = !Sound.muted; updateSoundButton(); };
+$('btnDev').onclick = toggleDev;   // TEMPORARY
+$('btnKeep').onclick = () => { $('win').hidden = true; };
+$('btnWinMenu').onclick = () => { Sound.play('click'); showMenu(); };
+$('btnNext').onclick = () => { Sound.play('click'); if (levelIndex < LEVELS.length - 1) startLevel(levelIndex + 1); else showMenu(); };
+
+// Keys: Delete removes the selected piece, R / Shift+R turns it, M toggles the
+// Ink map, Esc lets go. Typing "dev" turns dev mode on or off.
+let typed = '';
+addEventListener('keydown', e => {
+  Sound.wake();
+  typed = (typed + e.key.toLowerCase()).slice(-3);
+  if (typed === 'dev') { typed = ''; toggleDev(); return; }
+  if (mode === 'menu') return;
+  if ((e.key === 'Delete' || e.key === 'Backspace') && selected) removePiece(selected);
+  else if ((e.key === 'r' || e.key === 'R') && selected && P.TYPES[selected.type].rotate) {
+    const a = selected.angle + (e.shiftKey ? -15 : 15);
+    if (!P.whyNotBuildable(st, selected.type, selected.x, selected.y, a, selected)) { P.movePiece(st, selected, selected.x, selected.y, a); Sound.play('turn'); }
+  }
+  else if (e.key === 'm' || e.key === 'M') setMapView(!mapView);
+  else if (e.key === 'Escape') { selected = null; armed = null; updateTray(); }
+});
+
+addEventListener('resize', resize);
+resize();
+updateSoundButton();
+showMenu();
+requestAnimationFrame(frame);
+
+
+// ---- window.game, for testing in the console ---------------------------------
+window.game = {
+  levels: LEVELS,
+  startLevel, showMenu, useSolution, restart,
+  // Runs the rules for `seconds` of game time straight away (no waiting).
+  // Returns true if the level is won by then.
+  run(seconds) {
+    const n = Math.round(seconds * P.STEPS_PER_SEC);
+    for (let i = 0; i < n && !st.won; i++) P.step(st);
+    checkWin();
+    return st.won;
+  },
+  // Places a piece like the player would. Returns the piece, or the reason it can't go there.
+  place(type, x, y, angle) {
+    const why = P.whyNotBuildable(st, type, x, y, angle || 0);
+    if (why) return why;
+    if (piecesLeft(type) <= 0) return 'none left in the tray';
+    const pc = P.addPiece(st, { type, x, y, angle: angle || 0 });
+    updateTray();
+    return pc;
+  },
+  move(i, x, y, angle) { P.movePiece(st, st.pieces[i], x, y, angle); },
+  remove(i) { removePiece(st.pieces[i]); },
+  view(v) { setMapView(v === 'map'); },
+  snapshot,   // a PNG of the pond as it looks right now (water + ink)
+  get pieces() { return st.pieces; },
+  get amps() { return st.targets.map(T => ({ kind: T.kind, amp: +T.amp.toFixed(4), happy: T.happy })); },
+  get meter() { return st.meter; },
+  get mode() { return mode; },
+  get state() { return st; },
+  get render() { return R; },
+  get frameMs() { return frameMs; },
+  get muted() { return Sound.muted; },
+  set muted(v) { Sound.muted = v; updateSoundButton(); },
+};
+</script>
+</body>
+</html>

@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ripple: ink.js gallery</title>
+<style>
+  body { margin: 0; background: #f2e8d5; font: 13px sans-serif; color: #333; }
+  .stage { position: relative; width: 1200px; height: 800px; background: #f2e8d5; overflow: hidden; }
+  .stage canvas { position: absolute; left: 0; top: 0; }
+  #ink { mix-blend-mode: multiply; }
+  /* a faint blue wash so we can see how multiply sits over water */
+  .wash { position: absolute; inset: 0; background: linear-gradient(#f2e8d5, #cfdbe4 60%, #f2e8d5); }
+  .row { display: flex; gap: 12px; align-items: flex-start; padding: 8px; flex-wrap: wrap; }
+  .box { position: relative; background: #f2e8d5; border: 1px solid #ccc; }
+  .box canvas { display: block; }
+  .box canvas.mult { mix-blend-mode: multiply; }
+  h4 { margin: 4px 8px; }
+  .tray { background: #e9dcc2; }
+</style>
+</head>
+<body>
+<div class="stage" id="stage">
+  <div class="wash"></div>
+  <canvas id="ink"></canvas>
+</div>
+<div class="row">
+  <div><h4>Enso + seal (CSS px)</h4><div class="box"><div style="position:absolute;inset:0;background:#f2e8d5"></div><canvas id="px" class="mult" width="520" height="200"></canvas></div></div>
+  <div><h4>Icons (tray)</h4><div class="box tray"><canvas id="icons" width="560" height="100"></canvas></div></div>
+</div>
+<div class="row">
+  <div><h4>Underwater canvas (720x480)</h4><div class="box"><canvas id="uw" width="720" height="480"></canvas></div></div>
+</div>
+<script src="../ink.js"></script>
+<script>
+  const q = new URLSearchParams(location.search);
+  const scale = parseFloat(q.get('s') || '1');                // world->css scale
+  const cx = parseFloat(q.get('cx') || '0'), cy = parseFloat(q.get('cy') || '0');
+  const frozen = q.has('t') ? parseFloat(q.get('t')) : null;
+  const dpr = window.devicePixelRatio || 1;
+
+  const ink = document.getElementById('ink');
+  ink.width = 1200 * dpr; ink.height = 800 * dpr;
+  ink.style.width = '1200px'; ink.style.height = '800px';
+  const ictx = ink.getContext('2d');
+
+  const pxc = document.getElementById('px'), pctx = pxc.getContext('2d');
+  const ic = document.getElementById('icons'), ictx2 = ic.getContext('2d');
+  const uw = document.getElementById('uw'), uctx = uw.getContext('2d');
+
+  function frame(ms) {
+    const t = frozen !== null ? frozen : ms / 1000;
+    // ---- world canvas ----
+    ictx.setTransform(1, 0, 0, 1, 0, 0);
+    ictx.clearRect(0, 0, ink.width, ink.height);
+    ictx.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * (600 - cx * scale), dpr * (400 - cy * scale));
+    const px = 1 / scale;
+    const I = Ink;
+    // zone
+    I.drawZone(ictx, { x: -560, y: -370, w: 200, h: 90 }, px);
+    I.drawZone(ictx, { x: -450, y: -200, r: 55 }, px);
+    // fixed scenery
+    I.drawWall(ictx, { x1: -540, y1: -120, x2: -380, y2: -60 }, px);
+    I.drawWall(ictx, { x1: -540, y1: -30, x2: -300, y2: -30 }, px);
+    I.drawRock(ictx, { x: -250, y: -300, r: 40 }, px);
+    I.drawRock(ictx, { x: -150, y: -250, r: 22 }, px);
+    I.drawReeds(ictx, { x: -380, y: 130, r: 60 }, t, px);
+    I.drawFixedSource(ictx, { x: -250, y: -120, anti: false }, t, px);
+    I.drawFixedSource(ictx, { x: -250, y: -30, anti: true }, t, px);
+    // pieces
+    const types = ['bobber', 'anti', 'wall', 'bar', 'lens', 'reeds'];
+    const pos = [[-60, -300], [60, -300], [220, -300], [-120, -140], [100, -120], [300, -120]];
+    types.forEach((ty, i) => {
+      I.drawPiece(ictx, { type: ty, sx: pos[i][0], sy: pos[i][1], sa: ty === 'wall' ? -15 : (ty === 'lens' ? 30 : 0), p: 1 }, { t, px });
+    });
+    // states: selected + handle, dragging, bad, fading in
+    I.drawPiece(ictx, { type: 'bobber', sx: -400, sy: 260, sa: 0, p: 1 }, { selected: true, handle: { x: -400, y: 215 }, t, px });
+    I.drawPiece(ictx, { type: 'wall', sx: -200, sy: 280, sa: 20, p: 1 }, { selected: true, handle: { x: -120, y: 240 }, t, px });
+    I.drawPiece(ictx, { type: 'anti', sx: 0, sy: 270, sa: 0, p: 1 }, { dragging: true, t, px });
+    I.drawPiece(ictx, { type: 'bar', sx: 150, sy: 280, sa: 0, p: 1 }, { bad: true, t, px });
+    const fp = (t * 0.5) % 1;
+    I.drawPiece(ictx, { type: 'reeds', sx: 330, sy: 220, sa: 0, p: fp }, { t, px });
+    I.drawPiece(ictx, { type: 'lens', sx: 450, sy: 240, sa: 80, p: 1 }, { selected: true, t, px });
+    // lotuses
+    const bloom = (Math.sin(t * 0.8) + 1) / 2;
+    const wave = Math.sin(t * 3) * 1.6;
+    [[0.0, 0], [0.35, 1], [0.7, 2], [1.2, 3]].forEach(([r, i]) => {
+      I.drawLotus(ictx, { x: 150 + i * 110, y: 30 }, { h: wave * r, ratio: r, happy: r >= 1, bloom: r >= 1 ? 1 : (i === 0 ? 0 : bloom), t, px });
+    });
+    // boats
+    [[1.3, 0], [0.8, 1], [0.3, 2]].forEach(([r, i]) => {
+      const sl = (1 - Math.min(r, 1)) * 0.07 * Math.sin(t * 3.4);
+      I.drawBoat(ictx, { x: 170 + i * 110, y: 150 }, { h: wave * (1 - Math.min(r, 1)), slope: [sl, 0], ratio: r, happy: r >= 1, t, px });
+    });
+    // particles (respawn every 3 s)
+    if (Math.floor(t / 3) !== window._lastSplat) {
+      window._lastSplat = Math.floor(t / 3);
+      I.splat(450, -330, 26, COLORS_SUMI);
+      I.splat(450, -330, 12, Ink.COLORS.vermilion);
+    }
+    I.updateParticles(1 / 60);
+    I.drawParticles(ictx, px);
+
+    // ---- CSS pixel canvas: enso + seal ----
+    pctx.setTransform(1, 0, 0, 1, 0, 0);
+    pctx.clearRect(0, 0, 520, 200);
+    const fill = (t * 0.25) % 1.15;
+    I.drawEnso(pctx, 100, 100, 70, Math.min(fill, 1), t);
+    I.drawEnso(pctx, 260, 60, 30, 0.6, t);
+    const k = (t * 0.4) % 1.3;
+    I.drawSeal(pctx, 410, 100, 110, Math.min(k, 1));
+
+    // ---- icons ----
+    ictx2.clearRect(0, 0, 560, 100);
+    types.forEach((ty, i) => {
+      ictx2.save(); ictx2.translate(i * 90 + 5, 0);
+      I.drawIcon(ictx2, ty, 80);
+      ictx2.restore();
+    });
+
+    // ---- underwater ----
+    I.drawUnderwater(uctx, {
+      seed: 5,
+      sand: [
+        { shape: 'box', x: -200, y: 100, w: 220, h: 90, angle: 20, p: 1 },
+        { shape: 'ellipse', x: 200, y: -100, rx: 45, ry: 130, angle: 30, p: 0.7 },
+        { shape: 'circle', x: 350, y: 200, r: 60, angle: 0, p: 1 }
+      ],
+      rocks: [{ x: -300, y: -200, r: 40 }, { x: 100, y: 200, r: 25 }]
+    }, t);
+    requestAnimationFrame(frame);
+  }
+  const COLORS_SUMI = Ink.COLORS.sumi;
+  requestAnimationFrame(frame);
+</script>
+</body>
+</html>
