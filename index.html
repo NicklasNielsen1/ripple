@@ -334,12 +334,16 @@ let looks = [];             // per lotus/boat: animation state (how open the flo
 let wonAt = 0, winShown = false, sealSounded = false, lastSeals = 0;
 let playStart = 0;          // when the level started (performance.now), to keep the first sounds quiet
 
+// Makes a fresh game of level `lv` (the water, the fixed pieces, the targets)
+// and lets its fixed bobbers ripple for a few seconds, so the pond isn't flat.
 function newGame(lv) {
   st = P.createGame(lv, { map: true });   // map: also keep the Ink map average
   P.warmUp(st);                           // the fixed bobbers ripple for 6 s first
   looks = st.targets.map(T => ({ bloom: T.kind === 'lotus' && T.happy ? 1 : 0, wasHappy: T.happy }));
 }
 
+// Opens level number i (counting from 0): a fresh pond, the name and hint at
+// the top, the tray at the bottom, and the big title that fades away.
 function startLevel(i) {
   levelIndex = i; level = LEVELS[i];
   newGame(level);
@@ -374,6 +378,8 @@ function piecesLeft(type) {
 }
 function piecesUsed() { return st.pieces.filter(p => !p.dying).length; }
 
+// Makes the tray: one button per kind of piece this level gives you (with a
+// little ink picture of it), plus a Remove button.
 function buildTray() {
   const tray = $('tray');
   tray.innerHTML = '';
@@ -399,6 +405,8 @@ function buildTray() {
   fitColumns();   // the tray's height may have changed
 }
 
+// Refreshes the tray's labels ("Bobber ×1"), greys out empty ones, and updates
+// the "Pieces used" count. Called whenever a piece is added or removed.
 function updateTray() {
   for (const b of $('tray').querySelectorAll('button[data-type]')) {
     const type = b.dataset.type, n = piecesLeft(type);
@@ -411,6 +419,7 @@ function updateTray() {
   $('lvlCount').textContent = `Pieces used: ${piecesUsed()}  ·  par ${level.par}`;
 }
 
+// Takes a piece off the pond (it fades out of the water) and back into the tray.
 function removePiece(pc) {
   P.removePiece(st, pc);
   if (selected === pc) selected = null;
@@ -462,6 +471,9 @@ function handlePos(pc) {
   return { x: pc.sx + Math.cos(a) * d, y: pc.sy + Math.sin(a) * d };
 }
 
+// A press on a tray button. We don't know yet whether it is a tap (pick this
+// type, then tap the pond) or the start of a drag; pointerMove and pointerUp
+// decide that once the pointer moves or lets go.
 function trayDown(e, type) {
   e.preventDefault();
   Sound.wake();
@@ -470,6 +482,8 @@ function trayDown(e, type) {
   drag = { kind: 'new', type, piece: null, sx0: e.clientX, sy0: e.clientY, moved: false };
 }
 
+// A press on the pond. In order of priority: grab the turn handle, grab a
+// piece, place a picked tray piece, or (on empty water) deselect.
 function pointerDown(e) {
   Sound.wake();
   if (mode === 'menu' || !st) return;
@@ -497,6 +511,8 @@ function pointerDown(e) {
   updateTray();
 }
 
+// The pointer moved while pressed: carry on whatever the press started (bring
+// a new piece in, move a piece, or turn it), checking each spot is allowed.
 function pointerMove(e) {
   if (!drag) return;
   const [x, y] = toWorld(e.clientX, e.clientY);
@@ -533,6 +549,8 @@ function pointerMove(e) {
   }
 }
 
+// The pointer let go: finish the press. A tap on a tray button picks that type;
+// a piece dragged off the pond goes back to the tray; a bad spot says why.
 function pointerUp() {
   if (!drag) return;
   const d = drag;
@@ -601,6 +619,7 @@ function showWin() {
   $('win').hidden = false;
 }
 
+// The little row of three seals (n of them filled in red), as HTML.
 function sealsHtml(n) {
   return '<span class="seals">' + [1, 2, 3].map(k => `<i class="${k <= n ? 'got' : ''}"></i>`).join('') + '</span>';
 }
@@ -614,6 +633,8 @@ function sealsHtml(n) {
 
 let last = performance.now(), stepBank = 0, frameMs = 16;
 
+// One frame: advance the rules, animate the lotuses, play sounds, paint.
+// `now` is the time in milliseconds, handed to us by the browser.
 function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
@@ -765,6 +786,8 @@ function recreateRenderer() {
 
 // ---- Menus, buttons and keys ----------------------------------------------------
 
+// Shows the level menu, with a pond rippling behind it. Each world gets a row of
+// level buttons; locked levels show "· · ·" until the one before is solved.
 function showMenu() {
   mode = 'menu'; level = MENU_POND; levelIndex = 0;
   newGame(MENU_POND);
@@ -796,12 +819,14 @@ function showMenu() {
   }
 }
 
+// Dev mode on/off (opens every level, for testing). Remembered in this browser.
 function toggleDev() {
   unlockAll = !unlockAll;
   try { localStorage.setItem('ripple-dev', unlockAll ? '1' : '0'); } catch (e) {}
   if (mode === 'menu') showMenu(); else toast(unlockAll ? 'Dev mode on: all levels open.' : 'Dev mode off.');
 }
 
+// The Ink map on/off. render.js fades it in and out by itself.
 function setMapView(on) {
   mapView = on;
   $('btnMap').classList.toggle('on', on);
